@@ -753,26 +753,26 @@ def test_the_process_baseline_closes_the_single_gh200_floor(capsys):
 
 def _compiled_lines(out):
     """(held from the first step, tile-loop compile transient, held from the rung) GB as
-    printed."""
+    printed; the planner lists no zero term, so an absent transient line is 0."""
     held_first = float(out.split("charged to every in-step phase:")[1].split()[0])
-    spike = float(next(ln for ln in out.splitlines()
-                       if "tile programs compiled, first step or a capacity rung" in ln)
-                  .split()[-2])
+    spike = float(next((ln for ln in out.splitlines()
+                        if "tile programs compiled, first step or a capacity rung" in ln),
+                       "0 GB").split()[-2])
     held_rung = float(out.split("but the tile loop:")[1].split()[0])
     return held_first, spike, held_rung
 
 
 @pytest.mark.parametrize("args,want", [
-    # per node, the smallest measured (plan.py's MEASURED comment): c-gh on 2-16 gh,
-    # c-hero on 16 gh, c-8192 on 8 gb
-    (["--preset", "c-gh", "--n-gpus", "1"], (0.63, 3.59, 1.72)),
-    (["--preset", "c-hero", "--n-gpus", "1"], (13.35, 21.32, 9.22)),
-    (["--preset", "c-8192", "--n-gpus", "4", "--n-nodes", "8"], (27.2, 24.5, 2.04)),
+    # per node, the smallest measured at v0.1.0, floored at 0 (plan.py's MEASURED comment):
+    # c-gh on 1-2 gh, c-hero on 16 gh, c-hero / c-8192 on 1 / 8 gb
+    (["--preset", "c-gh", "--n-gpus", "1"], (0.0, 0.1, 0.0)),
+    (["--preset", "c-hero", "--n-gpus", "1"], (0.3, 0.0, 0.0)),
+    (["--preset", "c-8192", "--n-gpus", "4", "--n-nodes", "8"], (7.6, 0.0, 0.5)),
     # unmeasured pairs: the largest per-card value at the tile size, times the cards
-    (["--preset", "c-hero", "--n-gpus", "2"], (2 * 13.35, 2 * 21.32, 2 * 9.22)),
-    (["--preset", "c-gh", "--n-gpus", "4"], (4 * 0.63, 4 * 3.59, 4 * 1.72)),
+    (["--preset", "c-hero", "--n-gpus", "2"], (2 * 7.6 / 4, 0.0, 2 * 0.5 / 4)),
+    (["--preset", "c-gh", "--n-gpus", "4"], (0.0, 4 * 0.1, 0.0)),
     # an unmeasured tile size: the largest measured one's
-    (["--preset", "c-gh", "--tile", "128", "--n-gpus", "1"], (13.35, 21.32, 9.22)),
+    (["--preset", "c-gh", "--tile", "128", "--n-gpus", "1"], (7.6 / 4, 0.0, 0.5 / 4)),
 ])
 def test_the_compiled_program_terms_are_the_measured_ones(capsys, args, want):
     main(args + ["--backend", "device"])
@@ -786,7 +786,8 @@ def test_held_compiled_memory_is_charged_to_the_in_step_phases_only(capsys):
     the RSS before the rung. The kernel build and the lead drift run before step 1 and carry
     neither. Each phase's printed peak is the resident plus that, and the host verdict is
     the largest."""
-    main(["--preset", "c-gh", "--backend", "device", "--n-gpus", "1", "--n-nodes", "2"])
+    # four GB200 cards at c-hero: both held terms are nonzero there
+    main(["--preset", "c-hero", "--backend", "device", "--n-gpus", "4"])
     out = capsys.readouterr().out
     resident = float(next(ln for ln in out.split("HOST, resident for the whole run")[1]
                           .split("\n\n")[0].splitlines()
