@@ -149,12 +149,25 @@ print('HERO ckpt/gen1: step', p['step'], 'a', p['a'])
 sys.exit(not (p['step'] == 120 and p['a'] == 1.0))" || { echo "ckpt/gen1 is not step 120"; bad=1; }
   return $bad
 }
+# fresh_disco_env: DISCO's gpu env is removed and reinstalled through a new, empty package cache
+# on every job, then setup-gpu pip-installs jax[cuda12] and DISCO-DJ into it. A scratch purge
+# can delete files from the env, from its pip-installed packages (which env_census cannot see)
+# and from a shared package cache, without pixi noticing.
+fresh_disco_env () {
+  local cache
+  cache=$SCRATCH/pixi-cache-disco-$JOB-$(date +%s)
+  echo "disco env: rebuilding through the empty cache $cache"
+  mkdir -p "$cache" || return 1
+  (cd "$DISCO" && pixi clean -e gpu && PIXI_CACHE_DIR=$cache pixi install -e gpu) || return 1
+  env_census "$DISCO/.pixi/envs/gpu" || return 1
+  (cd "$DISCO" && pixi run -e gpu setup-gpu)
+}
 if [ "$REH" != 1 ]; then
   leg checkout-inexor clean_checkout "$INEXOR"
   leg checkout-disco clean_checkout "$DISCO"
   . "$INEXOR/scripts/run/gpu_env.sh"
   leg env-inexor ensure_gpu_env "$INEXOR"
-  leg env-disco bash -c "cd '$DISCO' && pixi install -e gpu && pixi run -e gpu setup-gpu"
+  leg env-disco fresh_disco_env
   leg checkout-inexor-after-install clean_checkout "$INEXOR"
   leg gate-disco dpy -c "
 import json, importlib.metadata as md, jax, discodj
