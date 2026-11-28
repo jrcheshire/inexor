@@ -128,15 +128,7 @@ def cmd_evolve(args):
         raise SystemExit(f"{args.inp} carries no disco_cosmo; re-run export")
     n_part, L = int(meta["n_part"]), float(meta["box_size"])
     a_steps = d["a_steps"]
-    stop = len(a_steps) - 1
-    if args.stop_z is not None:
-        snaps = meta.get("snapshot_steps", {})
-        if f"{args.stop_z:g}" not in snaps:
-            raise SystemExit(f"--stop-z {args.stop_z:g} is not among the export's snapshot "
-                             f"redshifts {sorted(snaps)}; re-run export with --snapshot-z")
-        stop = int(snaps[f"{args.stop_z:g}"])
-    # BullFrog steps depend only on their own interval: the first `stop` steps of the grid
-    # are the trajectory the engine snapshots at that boundary
+    stop = _stop_step(meta, a_steps, args.stop_z)
     a_run = a_steps[:stop + 1]
     a_i, a_f = float(a_run[0]), float(a_run[-1])
     if args.chunk_size is not None and (args.chunk_size <= 0 or n_part**3 % args.chunk_size):
@@ -152,6 +144,20 @@ def cmd_evolve(args):
     del d
     _disco_run(dj, jax, args, a_run, meta, ic="inexor's initial particles")
     return 0
+
+
+def _stop_step(meta, a_steps, stop_z):
+    """Last step to run: the export's snapshot step for `stop_z` (export --snapshot-z), or
+    the end of the grid when `stop_z` is None. BullFrog steps depend only on their own
+    interval, so the first `stop` steps of the grid are the trajectory the engine snapshots
+    at that boundary."""
+    if stop_z is None:
+        return len(a_steps) - 1
+    snaps = meta.get("snapshot_steps", {})
+    if f"{stop_z:g}" not in snaps:
+        raise SystemExit(f"--stop-z {stop_z:g} is not among the export's snapshot "
+                         f"redshifts {sorted(snaps)}; re-run export with --snapshot-z")
+    return int(snaps[f"{stop_z:g}"])
 
 
 def _disco_base(DiscoDJ, n_part, L, meta, precision):
@@ -206,7 +212,8 @@ def cmd_evolve_own(args):
     # the a-grid and meta only: the export's particle arrays are never read
     with np.load(args.grid_from) as f:
         meta = json.loads(str(f["meta"]))
-        a_run = np.asarray(f["a_steps"], np.float64)
+        a_steps = np.asarray(f["a_steps"], np.float64)
+    a_run = a_steps[:_stop_step(meta, a_steps, args.stop_z) + 1]
     if "disco_cosmo" not in meta:
         raise SystemExit(f"{args.grid_from} carries no disco_cosmo; re-run export")
     n_part, L = int(meta["n_part"]), float(meta["box_size"])
@@ -342,9 +349,6 @@ def main():
     e.add_argument("--out", required=True)
     v = sub.add_parser("evolve")
     v.add_argument("--in", dest="inp", required=True)
-    v.add_argument("--stop-z", type=float, default=None,
-                   help="stop at the export's snapshot step for this redshift (export "
-                        "--snapshot-z) instead of the end of the grid")
     o = sub.add_parser("evolve-own")
     o.add_argument("--grid-from", required=True,
                    help="an export npz: its a-grid, cosmology and P(k) table are used, its "
@@ -352,6 +356,9 @@ def main():
     o.add_argument("--seed", type=int, default=0, help="DISCO-DJ's white-noise seed")
     o.add_argument("--lpt-order", type=int, required=True, choices=(2, 3))
     for p in (v, o):
+        p.add_argument("--stop-z", type=float, default=None,
+                       help="stop at the export's snapshot step for this redshift (export "
+                            "--snapshot-z) instead of the end of the grid")
         p.add_argument("--n-mesh", type=int, required=True)
         p.add_argument("--precision", default="double", choices=("double", "single"),
                        help="double is the cross-check setting")
