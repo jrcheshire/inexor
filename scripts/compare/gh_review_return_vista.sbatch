@@ -25,7 +25,7 @@
 # is passed with -A:
 #   INEXOR_RUNS=$SCRATCH/inexor_runs DISCO_SRC=$HOME/src/disco-mocks \
 #     SAME_ICS=$SCRATCH/inexor_runs/gh-same-ics-1068869 \
-#     PK_TABLE=$SCRATCH/inexor_runs/c-hero-v010-camb-ics/linear_pk_camb.json \
+#     PK_TABLE=$SCRATCH/inexor_runs/linear_pk_camb.json \
 #     sbatch -A <account> scripts/compare/gh_review_return_vista.sbatch
 #
 # Guards and the cdev8 smoke are fatal; every later leg records its rc and the job continues,
