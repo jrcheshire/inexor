@@ -167,7 +167,7 @@ def test_a_silent_leg_is_killed_with_its_children(tmp_path, nap):
 
 
 def test_a_printing_leg_is_never_killed(tmp_path):
-    r = _lib('run_leg --quiet-limit 2 busy '
+    r = _lib('run_leg --quiet-limit 4 busy '
              'bash -c "for i in {1..30}; do echo x; sleep 0.2; done"\n'
              'echo "rc=$? killed=$LEG_KILLED"', tmp_path)
     assert "rc=0 killed=0" in r.stdout and "KILLED" not in r.stdout

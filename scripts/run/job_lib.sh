@@ -107,7 +107,8 @@ run_leg () {
     sleep "${LEG_POLL_S:-10}" & wait $!
     now=$(wc -c < "$out" | tr -d ' ')
     if [ "$now" != "$size" ]; then size=$now; last=$SECONDS; fi
-    if [ -n "$quiet" ] && [ $((SECONDS - last)) -ge "$quiet" ]; then
+    # SECONDS is whole seconds, so -ge would kill after as little as S - 1 s of silence
+    if [ -n "$quiet" ] && [ $((SECONDS - last)) -gt "$quiet" ]; then
       echo "=== LEG $name KILLED ($(date +%H:%M:%S)): it printed nothing for $quiet s ==="
       LEG_KILLED=1
       leg_kill "$pid"
