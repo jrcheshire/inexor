@@ -32,7 +32,8 @@ in `docs/architecture.md`.
 - Environments: pixi, `default` (CPU JAX) and `gpu` (CUDA 12, linux-64 and linux-aarch64).
   Use `pixi run --frozen ...` for ad-hoc commands so the lock file is not rewritten; any
   dependency change is committed together with the regenerated `pixi.lock`.
-- Tasks: `pixi run test` (full suite, `-n auto`), `test-fast`, `test-ranks`, `test-det`
+- Tasks: `pixi run test` (full suite, `-n auto`), `test-fast`, `test-ranks`, `test-cards`
+  (the multi-card tests on 4 emulated devices), `test-det`
   (bit-equality tests on GPU with XLA deterministic ops), `lint` (ruff). Do not run
   `pixi run format` repo-wide: the tree is not in ruff-format style.
 - The library never toggles `jax_enable_x64`; callers enable it. Host-side coefficient tables
@@ -44,7 +45,8 @@ in `docs/architecture.md`.
 ## Tests and lanes
 
 - Most tests run on the CPU backend. Multi-card tests need four devices and skip otherwise;
-  on CPU, run them with `XLA_FLAGS=--xla_force_host_platform_device_count=4`.
+  `pixi run test-cards` runs them on CPU with `--xla_force_host_platform_device_count=4`
+  (also a CI job). A new multi-card test file must be added to that task's file list.
 - `detflag` tests assert bit equality; on a GPU they need
   `XLA_FLAGS=--xla_gpu_deterministic_ops=true` and are skipped visibly without it
   (`pixi run test-det` runs them). On CPU they run, except the across-ranks gates on macOS

@@ -58,3 +58,18 @@ jobs:
           cache: true
           environments: default
       - run: pixi run test-ranks
+
+  test-cards:
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.0
+        with:
+          pixi-version: v0.81.0
+          locked: true
+          cache: true
+          environments: default
+      # the per-phase multi-card gates, which skip in test-fast for want of 4 devices
+      - run: pixi run test-cards

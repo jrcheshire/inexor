@@ -9,7 +9,8 @@ dx/dD (Mpc/h per unit growth factor): inexor's km/s export is divided by the
 
 Inputs: an inexor export directory (x.npy, v.npy, export.json) and the DISCO-DJ final state
 from `scripts/compare/disco_crosscheck.py evolve` on the same ICs (its npz, keys x and v_d,
-or a directory holding x.npy and v_d.npy).
+or a directory holding x.npy and v_d.npy). `--disco-a` replaces the inexor side with a second
+DISCO-DJ state (e.g. two gradient kernels from the same ICs); "ratio" is always A over B.
 
     pixi run --frozen python scripts/validation/velocity_compare.py \\
         --inexor RUN/export --disco W/disco_out.npz --n-mesh 512
@@ -71,16 +72,20 @@ def fields(x, v, box, n, chunk):
 
 
 def load_disco(path):
+    """(x, v_d, box or None) of a DISCO-DJ state; the box comes from an npz's meta."""
     if os.path.isdir(path):
         return (np.load(os.path.join(path, "x.npy"), mmap_mode="r"),
-                np.load(os.path.join(path, "v_d.npy"), mmap_mode="r"))
+                np.load(os.path.join(path, "v_d.npy"), mmap_mode="r"), None)
     with np.load(path) as f:
-        return f["x"], f["v_d"]
+        box = json.loads(str(f["meta"])).get("box_size") if "meta" in f.files else None
+        return f["x"], f["v_d"], (None if box is None else float(box))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--inexor", required=True, help="export directory (x.npy, v.npy, export.json)")
+    side_a = ap.add_mutually_exclusive_group(required=True)
+    side_a.add_argument("--inexor", help="export directory (x.npy, v.npy, export.json)")
+    side_a.add_argument("--disco-a", help="a second DISCO-DJ state as side A (npz with meta)")
     ap.add_argument("--disco", required=True,
                     help="DISCO-DJ evolve npz (x, v_d), or a directory with x.npy and v_d.npy")
     ap.add_argument("--n-mesh", type=int, default=512)
@@ -89,17 +94,26 @@ def main():
                     help="output JSON (default %(default)s)")
     args = ap.parse_args()
     n = args.n_mesh
-    with open(os.path.join(args.inexor, "export.json")) as fh:
-        hdr = json.load(fh)
-    box = float(hdr["box_size"])
-    fac = 1.0 if hdr.get("velocity_is_dtime") else float(hdr["peculiar_velocity_factor"])
     t0 = time.perf_counter()
-    xi = np.load(os.path.join(args.inexor, "x.npy"), mmap_mode="r")
-    vi = np.load(os.path.join(args.inexor, "v.npy"), mmap_mode="r")
-    A = fields(xi, np.asarray(vi, np.float64) / fac, box, n, args.chunk)
-    xd, vd = load_disco(args.disco)
+    if args.inexor:
+        with open(os.path.join(args.inexor, "export.json")) as fh:
+            hdr = json.load(fh)
+        box = float(hdr["box_size"])
+        fac = 1.0 if hdr.get("velocity_is_dtime") else float(hdr["peculiar_velocity_factor"])
+        xi = np.load(os.path.join(args.inexor, "x.npy"), mmap_mode="r")
+        vi = np.asarray(np.load(os.path.join(args.inexor, "v.npy"), mmap_mode="r"),
+                        np.float64) / fac
+    else:
+        xi, vi, box = load_disco(args.disco_a)
+        fac = None
+        if box is None:
+            raise SystemExit(f"{args.disco_a} carries no box_size in its meta")
+    A = fields(xi, vi, box, n, args.chunk)
+    xd, vd, box_b = load_disco(args.disco)
+    if box_b is not None and box_b != box:
+        raise SystemExit(f"side B's box is {box_b}, side A's {box}")
     if xd.shape != xi.shape:
-        raise SystemExit(f"DISCO-DJ has {xd.shape[0]:,} particles, inexor {xi.shape[0]:,}")
+        raise SystemExit(f"side B has {xd.shape[0]:,} particles, side A {xi.shape[0]:,}")
     B = fields(xd, vd, box, n, args.chunk)
     cell = box / n
     k1 = 2 * np.pi * np.fft.fftfreq(n, d=cell)
@@ -120,6 +134,7 @@ def main():
 
     cnt = binsum(np.ones(kk.size))
     res = dict(box=box, n_mesh=n, velocity_unit="dx/dD (Mpc/h per unit D)", inexor_factor=fac,
+               side_a=args.inexor or args.disco_a, side_b=args.disco,
                k=list(binsum(kk.reshape(n, n, -1)) / np.maximum(cnt, 1)), n_modes=list(cnt))
     for name, a, b in (("density", [A[0]], [B[0]]), ("momentum", A[1], B[1]),
                        ("divergence", [A[2]], [B[2]])):
@@ -134,6 +149,8 @@ def main():
         ra, rr = np.asarray(res[name]["ratio"]), np.asarray(res[name]["r"])
         for lo, hi in ((0.0, 0.5), (0.5, 1.57), (1.57, 3.0), (3.0, 5.0)):
             m = (k >= lo) & (k < hi)
+            if not m.any():
+                continue
             print(f"{name:10s} k {lo:4.2f}-{hi:4.2f}: ratio-1 in [{(ra[m] - 1).min():+.1e}, "
                   f"{(ra[m] - 1).max():+.1e}]  1-r max {(1 - rr[m]).max():.1e}")
     print(f"wall {res['wall_s']:.0f} s, peak RSS {maxrss() / 1e9:.1f} GB")

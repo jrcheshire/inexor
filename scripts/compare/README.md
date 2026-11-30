@@ -24,13 +24,14 @@ its `setup-gpu` and `setup` tasks; the jobs check both pins before any leg runs.
 ## disco_crosscheck.py
 
 Runs DISCO-DJ on the engine's initial particles and scores the result with the engine's own
-P(k) card, so the two can be differenced bin for bin on the same ICs. Four phases, each a
+P(k) card, so the two can be differenced bin for bin on the same ICs. Five phases, each a
 separate process in the environment it needs; consecutive phases exchange one `.npz`.
 
 | Phase | Env | Reads | Writes |
 |---|---|---|---|
 | `export` | inexor | an IC directory (`--ic-dir`) | `(x, v_d)`, the a-grid, and `pk_eh98.txt` beside the npz |
 | `evolve` | DISCO-DJ | the export npz | final `(x, v_d)` from DISCO-DJ |
+| `evolve-own` | DISCO-DJ | the export npz's a-grid, cosmology and P(k) table only | final `(x, v_d)` from DISCO-DJ's own nLPT ICs |
 | `evolve-mono` | inexor, CPU backend | the export npz | final `(x, v_d)` from inexor's own single-mesh PM |
 | `card` | inexor, CPU backend | an evolve npz | `<workdir>/disco_pk.json` |
 
@@ -46,11 +47,18 @@ separate process in the environment it needs; consecutive phases exchange one `.
   each redshift (`snapshot_steps` in `meta`).
 - **`evolve`:** `--in`, `--n-mesh`, `--out` required; `--precision double` (default) or
   `single`; `--chunk-size N`, the particles DISCO-DJ paints and interpolates at once (must
-  divide the particle count; default all at once). DISCO-DJ settings: CIC (`worder=2`), ik
-  gradient and Laplacian, no deconvolution, no antialiasing, BullFrog on the exported a-grid,
-  momentum `v_d * Fplus(a)`. `--stop-z Z` stops at the export's snapshot step for `Z` (the
-  first steps of the same grid; each BullFrog step's coefficients depend only on its own
-  interval), and records `stop_step` and `a_out`; an unrecorded `Z` is refused.
+  divide the particle count; default all at once). DISCO-DJ settings: CIC (`worder=2`), no
+  deconvolution, no antialiasing, BullFrog on the exported a-grid, momentum `v_d * Fplus(a)`;
+  `--grad-kernel-order` (default 0, the ik gradient inexor uses; 4 is DISCO-DJ's own
+  default) and `--laplace-kernel-order` (default 0, -k^2). `--stop-z Z` stops at the export's
+  snapshot step for `Z` (the first steps of the same grid; each BullFrog step's coefficients
+  depend only on its own interval), and records `stop_step` and `a_out`; an unrecorded `Z`
+  is refused.
+- **`evolve-own`:** `--grid-from` (an export npz), `--lpt-order` (2 or 3), `--n-mesh`,
+  `--out` required; `--seed` (DISCO-DJ's white noise, default 0) and `evolve`'s precision,
+  chunk and kernel options. Draws DISCO-DJ's own white noise, computes nLPT to third order
+  with the exact growth, and starts from `--lpt-order` of it on the export's a-grid, so two
+  runs at one seed differ only in the IC order. The export's particles are not read.
 - **`evolve-mono`:** `--in`, `--n-mesh`, `--out`. `forces.force_global(which="mono",
   assign="cic")` on one float64 mesh, stepped with `engine.float_run_bullfrog_sync` and the
   engine's BullFrog coefficients: it differs from the engine only in the force split. It

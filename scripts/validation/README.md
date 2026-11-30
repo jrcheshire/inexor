@@ -11,7 +11,8 @@ pixi run --frozen python scripts/validation/<script>.py ...
 Outputs go under `runs/validation/` by default (gitignored); every script takes its inputs and
 outputs as arguments. None is imported by the package. `_common.py` holds the helpers they
 share. The scripts that use JAX select the CPU backend unless `JAX_PLATFORMS` is set, and
-enable float64 themselves.
+enable float64 themselves; `lowk_growth.py` instead uses JAX's default device (the GPU in
+the `gpu` environment), since a 4096^3 state is painted there.
 
 ## Inputs
 
@@ -49,6 +50,8 @@ Runtimes and peak resident memory were measured on the development laptop (Apple
 | `pk_highk.py measure` | App. A.2: interlaced-TSC P(k) to the mesh Nyquist of each code's final state (1024^3 mesh); with `--k0 0 --dk 0.02454369260617026 --n-mesh 256`, the check of the card against this estimator on the card's bins | `pk_highk.py measure EXPORT/x.npy --box 256 --n-mesh 1024`, and the same on `disco-chunk-all.npz` | 1024^3: 125 s, 47 GB (inexor, float32 positions); 131 s, 51 GB (DISCO-DJ, float64); 256^3: 95 s, 19 GB | input 2 |
 | `pk_highk.py ratio` | App. A.2: max \|P_inexor / P_DISCO-DJ - 1\| for k up to 1.57, 3, 5, 6, 8, 10, 12 h/Mpc | `pk_highk.py ratio INEXOR.json DISCO.json` | < 1 s | two `measure` outputs |
 | `velocity_compare.py` | Sec. 7.2 (Resolution and validated range): density, momentum and momentum-divergence spectra of inexor over DISCO-DJ and their cross-correlation, CIC on a 512^3 mesh | `velocity_compare.py --inexor EXPORT --disco disco-chunk-all.npz` | 117 s, 39 GB | input 2 |
+| `velocity_compare.py --disco-a` | Sec. 5: the same comparison between two DISCO-DJ states from the same ICs (e.g. its fourth-order gradient over the ik gradient); `ratio` is side A over side B | `velocity_compare.py --disco-a A.npz --disco B.npz` | as above | two `disco_crosscheck.py` evolve outputs |
+| `lowk_growth.py` | Sec. 5: low-k power of T9 states (ICs, checkpoints, snapshots) in bins one fundamental wide, read one slab file at a time (offsets and occupancy only) and CIC-painted on JAX's default device; for P(k, z) / P(k, z_ini) against linear growth on one realization | `lowk_growth.py --state z9:ICS --state z0:CKPT_GEN --n-mesh 1024 --k-max 0.4 --out lowk.json` | 4096^3 on a GH200: not yet measured; 128^3 on the laptop (64^3 mesh): 1 s, 0.6 GB | any T9 slab directories |
 | `ic_validation.py pk-lin` | App. A.3: P/P_lin of the staged linear density, chi^2 over 48 bins, mean over all modes | `ic_validation.py pk-lin` | 6 s, 2.8 GB | input 1 |
 | `ic_validation.py lpt` | App. A.3: psi1, psi2, u re-derived in float64 vs the staged float32 out-of-core fields; D1, D2 at a_init | `ic_validation.py lpt` | 13 s, 12 GB | input 1 |
 | `ic_validation.py div` | App. A.3: div psi1 + delta residual power, on and off the Nyquist planes | `ic_validation.py div` | 2 s, 4.9 GB | input 1 |

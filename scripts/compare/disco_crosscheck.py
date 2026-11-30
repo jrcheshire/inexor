@@ -1,9 +1,10 @@
 """DISCO-DJ evolved from inexor's initial particles, scored with inexor's P(k) card.
 
-Four phases, each in the env it needs; they exchange one npz each.
+Five phases, each in the env it needs; they exchange one npz each.
 
     export      (inexor env)       IC slabs -> (x, v_d) + the shared a-grid + EH98 P(k) table
     evolve      (disco-mocks env)  DISCO-DJ PM on the injected (x, v_d) -> final (x, v_d)
+    evolve-own  (disco-mocks env)  DISCO-DJ PM from its OWN nLPT ICs on an export's a-grid
     evolve-mono (inexor env)       our single-mesh PM on the same (x, v_d), same output
     card        (inexor env)       final particles -> the realization script's P(k) card
 
@@ -15,9 +16,14 @@ Four phases, each in the env it needs; they exchange one npz each.
     pixi run python scripts/compare/disco_crosscheck.py card --in W/disco_out.npz \
         -- --config cgh64 --k-steps 120 --workdir W --coarse-match-order 3
 
-`evolve` runs DISCO-DJ with CIC (worder 2), ik gradient and Laplacian, no
-deconvolution, no antialiasing, BullFrog on the explicit a-grid, momentum
-= v_d * Fplus(a); `--chunk-size` sets DISCO-DJ's particle chunking, its memory knob.
+`evolve` runs DISCO-DJ with CIC (worder 2), no deconvolution, no antialiasing, BullFrog on
+the explicit a-grid, momentum = v_d * Fplus(a), and by default the ik gradient and -k^2
+Laplacian, the kernels inexor uses; `--grad-kernel-order 4` is DISCO-DJ's own default
+gradient. `--chunk-size` sets DISCO-DJ's particle chunking, its memory knob.
+
+`evolve-own` takes only the a-grid, cosmology and P(k) table of an export and draws DISCO-DJ's
+own white noise (`--seed`), computes nLPT to third order with the exact growth, and starts
+from `--lpt-order` 2 or 3 of it, so two runs at one seed differ only in the IC order.
 Particle order is irrelevant to the PM: DISCO-DJ stores X - q periodically wrapped and adds
 q back before every paint (its `nbody/acc.py`).
 
@@ -122,42 +128,61 @@ def cmd_evolve(args):
         raise SystemExit(f"{args.inp} carries no disco_cosmo; re-run export")
     n_part, L = int(meta["n_part"]), float(meta["box_size"])
     a_steps = d["a_steps"]
-    stop = len(a_steps) - 1
-    if args.stop_z is not None:
-        snaps = meta.get("snapshot_steps", {})
-        if f"{args.stop_z:g}" not in snaps:
-            raise SystemExit(f"--stop-z {args.stop_z:g} is not among the export's snapshot "
-                             f"redshifts {sorted(snaps)}; re-run export with --snapshot-z")
-        stop = int(snaps[f"{args.stop_z:g}"])
-    # BullFrog steps depend only on their own interval: the first `stop` steps of the grid
-    # are the trajectory the engine snapshots at that boundary
+    stop = _stop_step(meta, a_steps, args.stop_z)
     a_run = a_steps[:stop + 1]
     a_i, a_f = float(a_run[0]), float(a_run[-1])
     if args.chunk_size is not None and (args.chunk_size <= 0 or n_part**3 % args.chunk_size):
         raise SystemExit(f"--chunk-size {args.chunk_size} must divide {n_part}^3 particles")
     print(f"== evolve DISCO-DJ: {n_part}^3 particles, L={L}, PM mesh {args.n_mesh}^3, "
           f"{stop} of {len(a_steps) - 1} BullFrog steps a={a_i:.4f}->{a_f:.4f}, "
-          f"precision {args.precision}, chunk_size {args.chunk_size}, "
-          f"backend {jax.devices()[0].platform}", flush=True)
+          f"precision {args.precision}, chunk_size {args.chunk_size}, grad_kernel_order "
+          f"{args.grad_kernel_order}, backend {jax.devices()[0].platform}", flush=True)
 
-    dj = DiscoDJ(dim=3, res=n_part, boxsize=L, cosmo=meta["disco_cosmo"],
-                 precision=args.precision)
-    dj = dj.with_timetables()
-    dj = dj.with_linear_ps(transfer_function="from_file", filename=meta["pk_file"],
-                           fix_sigma8=False)
-    fplus_i, fplus_f = float(dj.cosmo.Fplus(a_i)), float(dj.cosmo.Fplus(a_f))
+    dj = _disco_base(DiscoDJ, n_part, L, meta, args.precision)
+    fplus_i = float(dj.cosmo.Fplus(a_i))
     dj = dj.with_external_ics(pos=d["x"], vel=d["v_d"] * fplus_i)
     del d
+    _disco_run(dj, jax, args, a_run, meta, ic="inexor's initial particles")
+    return 0
+
+
+def _stop_step(meta, a_steps, stop_z):
+    """Last step to run: the export's snapshot step for `stop_z` (export --snapshot-z), or
+    the end of the grid when `stop_z` is None. BullFrog steps depend only on their own
+    interval, so the first `stop` steps of the grid are the trajectory the engine snapshots
+    at that boundary."""
+    if stop_z is None:
+        return len(a_steps) - 1
+    snaps = meta.get("snapshot_steps", {})
+    if f"{stop_z:g}" not in snaps:
+        raise SystemExit(f"--stop-z {stop_z:g} is not among the export's snapshot "
+                         f"redshifts {sorted(snaps)}; re-run export with --snapshot-z")
+    return int(snaps[f"{stop_z:g}"])
+
+
+def _disco_base(DiscoDJ, n_part, L, meta, precision):
+    """DISCO-DJ object for the export's universe, with its timetables and P(k) table."""
+    dj = DiscoDJ(dim=3, res=n_part, boxsize=L, cosmo=meta["disco_cosmo"], precision=precision)
+    dj = dj.with_timetables()
+    return dj.with_linear_ps(transfer_function="from_file", filename=meta["pk_file"],
+                             fix_sigma8=False)
+
+
+def _disco_run(dj, jax, args, a_run, meta, ic, **run_kw):
+    """BullFrog PM over `a_run` with the cross-check's settings and `args`' kernel orders;
+    writes `args.out` as (x, v_d) at a_run[-1], v_d in dx/dD."""
+    L = float(meta["box_size"])
+    a_i, a_f, n_steps = float(a_run[0]), float(a_run[-1]), len(a_run) - 1
     t0 = time.perf_counter()
     X, P, _ = dj.run_nbody(
-        a_i, a_f, stop, time_var=a_run, stepper="bullfrog", method="pm",
-        res_pm=args.n_mesh, worder=2, antialias=0, grad_kernel_order=0,
-        laplace_kernel_order=0, deconvolve=False, chunk_size=args.chunk_size,
-        convert_to_numpy=True,
+        a_i, a_f, n_steps, time_var=a_run, stepper="bullfrog", method="pm",
+        res_pm=args.n_mesh, worder=2, antialias=0, grad_kernel_order=args.grad_kernel_order,
+        laplace_kernel_order=args.laplace_kernel_order, deconvolve=False,
+        chunk_size=args.chunk_size, convert_to_numpy=True, **run_kw,
     )
     wall = time.perf_counter() - t0
     X = np.mod(np.asarray(X, np.float64).reshape(-1, 3), L)
-    V = np.asarray(P, np.float64).reshape(-1, 3) / fplus_f
+    V = np.asarray(P, np.float64).reshape(-1, 3) / float(dj.cosmo.Fplus(a_f))
     peak = None
     try:
         peak = jax.devices()[0].memory_stats().get("peak_bytes_in_use")
@@ -166,10 +191,45 @@ def cmd_evolve(args):
     print(f"  evolve wall {wall:.1f} s (compile included), device peak "
           f"{'n/a' if peak is None else f'{peak / 1e9:.1f} GB'}", flush=True)
     meta.update(n_mesh=args.n_mesh, precision=args.precision, evolve_wall_s=wall,
-                device_peak_bytes=peak, chunk_size=args.chunk_size, stop_step=stop, a_out=a_f,
-                code="discodj", settings="DISCO-DJ: worder=2, ik grad/laplace, "
-                "no deconvolution, no antialias, bullfrog")
-    _save(args.out, x=X, v_d=V, a_steps=a_steps, meta=meta)
+                device_peak_bytes=peak, chunk_size=args.chunk_size, stop_step=n_steps,
+                a_out=a_f, code="discodj", grad_kernel_order=args.grad_kernel_order,
+                laplace_kernel_order=args.laplace_kernel_order, ic=ic,
+                settings=f"DISCO-DJ: worder=2, grad_kernel_order={args.grad_kernel_order}, "
+                f"laplace_kernel_order={args.laplace_kernel_order}, no deconvolution, "
+                "no antialias, bullfrog")
+    _save(args.out, x=X, v_d=V, a_steps=np.asarray(a_run, np.float64), meta=meta)
+
+
+def cmd_evolve_own(args):
+    """DISCO-DJ from its own white noise and nLPT ICs on an export's a-grid (no inexor
+    particles), so the IC order is the only difference between two runs at one seed."""
+    os.environ.setdefault("JAX_ENABLE_X64", "1")
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from discodj import DiscoDJ
+
+    # the a-grid and meta only: the export's particle arrays are never read
+    with np.load(args.grid_from) as f:
+        meta = json.loads(str(f["meta"]))
+        a_steps = np.asarray(f["a_steps"], np.float64)
+    a_run = a_steps[:_stop_step(meta, a_steps, args.stop_z) + 1]
+    if "disco_cosmo" not in meta:
+        raise SystemExit(f"{args.grid_from} carries no disco_cosmo; re-run export")
+    n_part, L = int(meta["n_part"]), float(meta["box_size"])
+    print(f"== evolve-own DISCO-DJ: {n_part}^3 particles, L={L}, PM mesh {args.n_mesh}^3, "
+          f"seed {args.seed}, {args.lpt_order}LPT ICs (exact growth) at a={a_run[0]:.4f}, "
+          f"{len(a_run) - 1} BullFrog steps to a={a_run[-1]:.4f}, precision {args.precision}, "
+          f"grad_kernel_order {args.grad_kernel_order}, backend {jax.devices()[0].platform}",
+          flush=True)
+    dj = _disco_base(DiscoDJ, n_part, L, meta, args.precision)
+    dj = dj.with_ics(seed=args.seed)
+    # third order is computed for both arms, so the second-order terms are the same arrays
+    dj = dj.with_lpt(n_order=3, grad_kernel_order=0, exact_growth=True)
+    meta = dict(meta, seed=args.seed, lpt_order=args.lpt_order, ic_dir=None)
+    _disco_run(dj, jax, args, a_run, meta, ic=f"DISCO-DJ seed {args.seed}, "
+               f"{args.lpt_order}LPT exact growth", ic_method="lpt",
+               nlpt_order_ics=args.lpt_order, exact_growth=True)
     return 0
 
 
@@ -289,16 +349,27 @@ def main():
     e.add_argument("--out", required=True)
     v = sub.add_parser("evolve")
     v.add_argument("--in", dest="inp", required=True)
-    v.add_argument("--n-mesh", type=int, required=True)
-    v.add_argument("--precision", default="double", choices=("double", "single"),
-                   help="double is the cross-check setting")
-    v.add_argument("--chunk-size", type=int, default=None,
-                   help="particles DISCO-DJ paints and interpolates at once (its run_nbody "
-                        "chunk_size; must divide the particle count). Default: all at once")
-    v.add_argument("--stop-z", type=float, default=None,
-                   help="stop at the export's snapshot step for this redshift (export "
-                        "--snapshot-z) instead of the end of the grid")
-    v.add_argument("--out", required=True)
+    o = sub.add_parser("evolve-own")
+    o.add_argument("--grid-from", required=True,
+                   help="an export npz: its a-grid, cosmology and P(k) table are used, its "
+                        "particles are not")
+    o.add_argument("--seed", type=int, default=0, help="DISCO-DJ's white-noise seed")
+    o.add_argument("--lpt-order", type=int, required=True, choices=(2, 3))
+    for p in (v, o):
+        p.add_argument("--stop-z", type=float, default=None,
+                       help="stop at the export's snapshot step for this redshift (export "
+                            "--snapshot-z) instead of the end of the grid")
+        p.add_argument("--n-mesh", type=int, required=True)
+        p.add_argument("--precision", default="double", choices=("double", "single"),
+                       help="double is the cross-check setting")
+        p.add_argument("--chunk-size", type=int, default=None,
+                       help="particles DISCO-DJ paints and interpolates at once (its run_nbody "
+                            "chunk_size; must divide the particle count). Default: all at once")
+        p.add_argument("--grad-kernel-order", type=int, default=0, choices=(0, 2, 4, 6),
+                       help="0 = ik (inexor's kernel, the default here); 4 = DISCO-DJ's default")
+        p.add_argument("--laplace-kernel-order", type=int, default=0, choices=(0, 2, 4, 6),
+                       help="0 = -k^2 (inexor's kernel and DISCO-DJ's default)")
+        p.add_argument("--out", required=True)
     m = sub.add_parser("evolve-mono")
     m.add_argument("--in", dest="inp", required=True)
     m.add_argument("--n-mesh", type=int, required=True, help="the single mesh")
@@ -310,6 +381,8 @@ def main():
         return cmd_export(args)
     if args.phase == "evolve":
         return cmd_evolve(args)
+    if args.phase == "evolve-own":
+        return cmd_evolve_own(args)
     if args.phase == "evolve-mono":
         return cmd_evolve_mono(args)
     return cmd_card(args, rest)

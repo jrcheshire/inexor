@@ -25,6 +25,9 @@ PRESETS = {
     "cdev8-tile32": dict(n_part=128, box=64.0, n_fine=256, n_coarse=64, tile=32, buf=8),
     "cdev": dict(n_part=256, box=128.0, n_fine=512, n_coarse=128, tile=256, buf=32),
     "cgh64": dict(n_part=512, box=256.0, n_fine=1024, n_coarse=256, tile=256, buf=32),
+    # cgh64 with the 512-cell tiles of c-hero and c-8192: the tile size the large runs use,
+    # at a size that can be compared with a single-mesh code
+    "cgh64-tile512": dict(n_part=512, box=256.0, n_fine=1024, n_coarse=256, tile=512, buf=32),
     "c-1024": dict(n_part=1024, box=512.0, n_fine=2048, n_coarse=512, tile=256, buf=32),
     "c-gh": dict(n_part=2048, box=1024.0, n_fine=4096, n_coarse=1024, tile=256, buf=32),
     "c-hero": dict(n_part=4096, box=2048.0, n_fine=8192, n_coarse=2048, tile=512, buf=32),
@@ -253,23 +256,21 @@ def fused_device_rate(u):
 # `_per_node` prices an unmeasured pair. Compiled programs hold host memory for the rest of the
 # run (live, not freed-but-cached: `malloc_trim` at the end of a 4096^3 run returned 0.3 of
 # 820 GB), and a capacity rung (`capacity_shape`) compiles and keeps more. One rung is priced:
-# every measured 120-step run climbed at least one. MEASURED from run cards' `boundaries[]`
-# (rss at a phase's end, hwm its peak), smallest taken, with the persistent compilation cache
-# the job scripts set (without it a 256 rung measured 3.6 GB). The rung terms were measured
-# with the superseded smaller-cap programs held, which `_tile_kernel` releases:
+# every measured 120-step run climbed at least one. MEASURED at v0.1.0 (8ae5df8) from run
+# cards' `boundaries[]` (rss at a phase's end, hwm its peak), smallest taken and floored at 0,
+# so the planner stays a lower bound; the ranges are what a run can add above it:
 # - held from the first step: rss at step 2's first phase minus the planner's resident.
-#   (256, 1): 0.63-1.66 GB (c-gh on 2-16 GH200 nodes). (512, 1): 13.35-13.49 (c-hero on 16
-#   GH200 nodes). (512, 4): 27.2-38.0 (c-8192 on 8 GB200 nodes).
-# - the tile loop's compile transient: its peak at a compiling step above the RSS it started
-#   from, less a non-compiling step's. (256, 1): 4.91-5.00 at a rung, 3.59-6.01 at a first
-#   step. (512, 1): 21.32-21.49 at the rung, 21.57-21.67 at the first step. (512, 4):
-#   24.5-51.2 at a first step.
-# - held from a rung on: step r+1's first-phase rss minus step r-1's. (256, 1): 1.72.
-#   (512, 1): 9.22-9.44. (512, 4): 0.51-0.89 per card (c-hero on four GB200, an older build),
-#   the only measurement.
-HELD_COMPILED_HOST = {(256, 1): 0.63 * GB, (512, 1): 13.35 * GB, (512, 4): 27.2 * GB}
-TILE_COMPILE_SPIKE_HOST = {(256, 1): 3.59 * GB, (512, 1): 21.32 * GB, (512, 4): 24.5 * GB}
-HELD_RUNG_HOST = {(256, 1): 1.72 * GB, (512, 1): 9.22 * GB, (512, 4): 4 * 0.51 * GB}
+#   (256, 1): -1.5 to -1.2 GB (c-gh on 1 and 2 GH200 nodes: the resident already covers it).
+#   (512, 1): 0.3-0.4 (c-hero on 16 GH200 nodes). (512, 4): 7.6-11.2 (c-hero on one and
+#   c-8192 on 8 GB200 nodes).
+# - the tile loop's compile transient: its peak at a compiling step (first step or rung)
+#   above the RSS it started from, less a non-compiling step's. (256, 1): 0.1-0.2.
+#   (512, 1): -0.2 to 0.2. (512, 4): -5.4 to 28.6, scattered between jobs.
+# - held from a rung on: step r+1's first-phase rss minus step r-1's. (256, 1): 0.0-0.2.
+#   (512, 1): 0.0-0.3. (512, 4): 0.5 (c-hero on one GB200 node, the only rung measured).
+HELD_COMPILED_HOST = {(256, 1): 0.0 * GB, (512, 1): 0.3 * GB, (512, 4): 7.6 * GB}
+TILE_COMPILE_SPIKE_HOST = {(256, 1): 0.1 * GB, (512, 1): 0.0 * GB, (512, 4): 0.0 * GB}
+HELD_RUNG_HOST = {(256, 1): 0.0 * GB, (512, 1): 0.0 * GB, (512, 4): 0.5 * GB}
 
 
 def _per_node(table, tile, cards):
