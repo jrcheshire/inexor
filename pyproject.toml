@@ -95,6 +95,10 @@ test-all = { depends-on = ["test", "test-det"] }
 # XLA-CPU pool: on macOS the threaded pool makes a jitted FFT's bytes vary run to run, so
 # `test` skips them there.
 test-ranks = { cmd = "pytest -n auto tests/test_ranks_coarse.py tests/test_ranks_tile.py tests/test_ranks_migrate.py tests/test_ranks_run.py tests/test_ranks_products.py tests/test_ranks_ics.py", env = { OMP_NUM_THREADS = "1", XLA_FLAGS = "--xla_cpu_multi_thread_eigen=false --xla_force_host_platform_device_count=8" } }
+# The per-phase multi-card gates on 4 emulated devices (each file's tests skip below 4 devices,
+# so `test` and `test-fast` skip them). They check card placement, folds and gathers bit for bit
+# against one card, on the CPU backend; GPU numerics are checked only by the GPU job scripts.
+test-cards = { cmd = "pytest -m 'not slow' -n auto tests/test_coarse_kernel_cards.py tests/test_coarse_solve_folded_kernel.py tests/test_device_census.py tests/test_device_emit.py tests/test_device_paint_cards.py tests/test_device_tile.py tests/test_engine_device_cards.py tests/test_engine_timed_steps.py tests/test_fused_migrate_repack.py tests/test_icgen_device.py tests/test_linear_pk_drivers.py tests/test_migrate_device_cards.py tests/test_ooc_fft_card_shards.py tests/test_ooc_fft_cards.py tests/test_ooc_fft_device_kernels.py tests/test_ooc_fft.py tests/test_partial_state.py tests/test_repack_device_cards.py", env = { OMP_NUM_THREADS = "1", XLA_FLAGS = "--xla_cpu_multi_thread_eigen=false --xla_force_host_platform_device_count=4" } }
 lint = "ruff check"
 format = "ruff format"
 
